@@ -281,7 +281,7 @@ const ICONS={
 const fb={app:null,auth:null,fs:null};
 const state={user:null,profile:null,tab:"resumen",pendingName:null,authMode:"login",
   projFilter:"activo",projSearch:"",
-  pizarraSubtab:"hoy",pizarraFocus:"all",desempenoTab:"personas",
+  pizarraSubtab:"hoy",pizarraFocus:"all",pizarraDate:null,desempenoTab:"personas",
   calMonth:new Date().getMonth(),calYear:new Date().getFullYear(),
   dragging:null,_selTpl:null,_obsTpl:null};
 const data={projects:[],tasks:[],comments:[],logs:[],users:[],boardItems:[],holidays:[],dayNotes:[]};
@@ -308,6 +308,23 @@ function isHoliday(iso){return data.holidays.some(h=>h.date===iso);}
 function dayLabel(d){return ["DOM","LUN","MAR","MIÉ","JUE","VIE","SÁB"][d.getDay()];}
 function dailyCapacity(iso){const d=new Date(iso+"T00:00:00");const day=d.getDay();if(day===0)return 0;if(day===6)return 4.5;return 8;}
 function weeklyCapacity(){return 8*5+4.5;}
+// Registro retroactivo: hoy + hasta 3 días anteriores (se omiten domingos)
+const BACKDATE_DAYS=3;
+function backdateOptions(){
+  const out=[];
+  const d=new Date(todayISO()+"T00:00:00");
+  for(let i=0;i<10&&out.length<BACKDATE_DAYS;i++){
+    d.setDate(d.getDate()-1);
+    if(d.getDay()===0)continue;
+    out.push(isoOfDate(d));
+  }
+  return out;
+}
+// Fecha sobre la que se crean tarjetas: la elegida en la Pizarra, o hoy en cualquier otra vista
+function boardDate(){
+  if(state.tab==="pizarra"&&state.pizarraDate&&backdateOptions().includes(state.pizarraDate))return state.pizarraDate;
+  return todayISO();
+}
 function previousWorkDay(iso){
   let d=new Date(iso+"T00:00:00");
   for(let i=0;i<14;i++){
@@ -689,13 +706,30 @@ function viewPizarra(){
 }
 
 function renderPizarraHoy(role){
-  const todayI=todayISO();
+  const realToday=todayISO();
+  const backOpts=backdateOptions();
+  if(state.pizarraDate&&!backOpts.includes(state.pizarraDate))state.pizarraDate=null;
+  const todayI=state.pizarraDate||realToday; // fecha que se está viendo/registrando
+  const isBackdated=todayI!==realToday;
   const fer=isHoliday(todayI);
   let html="";
-  if(fer)html+=`<div class="alert warn" style="margin-bottom:14px">📅 Hoy está marcado como <b>feriado</b>. Igual puedes registrar si trabajaste.</div>`;
 
-  // Aviso de tarjetas pendientes del día hábil anterior (solo para mí)
-  const prevDay=previousWorkDay(todayI);
+  // Selector de día: hoy + 3 días anteriores
+  const dayBtn=(iso,label)=>{
+    const d=new Date(iso+"T00:00:00");
+    const active=iso===todayI;
+    return `<button class="btn ${active?"dark":"line"} sm" data-act="pzdate" data-id="${iso}">${label?label+" · ":""}${dayLabel(d)} ${d.getDate()}/${d.getMonth()+1}</button>`;
+  };
+  html+=`<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+    <span style="font-size:12px;color:var(--muted);margin-right:4px">📅 Registrar en:</span>
+    ${dayBtn(realToday,"Hoy")}
+    ${backOpts.map(iso=>dayBtn(iso,"")).join("")}
+  </div>`;
+  if(isBackdated)html+=`<div class="alert warn" style="margin-bottom:14px">🕘 Estás registrando el <b>${fmtDate(todayI)}</b>. Las tarjetas que crees aquí quedarán marcadas como <b>registro tardío</b> y cuentan para la jornada de ese día.</div>`;
+  if(fer)html+=`<div class="alert warn" style="margin-bottom:14px">📅 ${isBackdated?"Ese día":"Hoy"} está marcado como <b>feriado</b>. Igual puedes registrar si trabajaste.</div>`;
+
+  // Aviso de tarjetas pendientes del día hábil anterior (solo para mí, y solo al ver el día actual)
+  const prevDay=isBackdated?null:previousWorkDay(todayI);
   if(prevDay){
     const pending=data.boardItems.filter(b=>b.userId===state.user.uid&&b.date===prevDay&&b.col!=="done"&&!b.discarded&&!b.carriedOver);
     if(pending.length){
@@ -849,7 +883,7 @@ function renderPizarraHoy(role){
     const note=data.dayNotes.find(n=>n.date===todayI);
     html+=`<div class="card"><div class="card-h">📝 Nota del día para todo el equipo</div><div class="card-b">
       ${note?`<div class="commentbox"><div class="meta"><span class="who">${esc(note.authorName)}</span><span class="role ${note.role}">${ROLE_LABEL[note.role]}</span><span class="tm">${fmtDT(note.createdAt)}</span></div><p>${esc(note.text)}</p></div>`:""}
-      <div style="display:flex;gap:8px;margin-top:8px"><input id="daynote-text" placeholder="Escribe una nota visible para todo el equipo hoy..."/><button class="btn dark sm" onclick="saveDayNote('${todayI}')">Publicar</button></div>
+      ${isBackdated?"":`<div style="display:flex;gap:8px;margin-top:8px"><input id="daynote-text" placeholder="Escribe una nota visible para todo el equipo hoy..."/><button class="btn dark sm" onclick="saveDayNote('${todayI}')">Publicar</button></div>`}
     </div></div>`;
   }else{
     const notes=data.dayNotes.filter(n=>n.date===todayI);
@@ -868,7 +902,7 @@ function renderBoardCard(it,canDrag){
     <div style="display:flex;align-items:center;gap:6px"><span class="ktag ${tag}">${tagLabels[tag]||"Plan"}</span>${it.col!=="todo"?`<span style="margin-left:auto;font-family:var(--mono);font-size:12px;font-weight:700;color:${pctColor}">${pct}%</span>`:""}${canDrag?`<button class="bcard-del" title="Eliminar tarjeta" onclick="event.stopPropagation();quickDeleteBoardItem('${it.id}')">✕</button>`:""}</div>
     <div class="ktitle">${esc(it.text)}</div>
     ${it.col!=="todo"?`<div class="devbar" style="height:4px;margin:2px 0 4px"><div class="fill" style="width:${pct}%;background:${pctColor}"></div></div>`:""}
-    <div class="kmeta">${p?`<span class="codetag" style="background:var(--ink2);padding:1px 5px">${esc(p.code)}</span>`:""}${it.link?` 🔗`:""}</div>
+    <div class="kmeta">${p?`<span class="codetag" style="background:var(--ink2);padding:1px 5px">${esc(p.code)}</span>`:""}${it.link?` 🔗`:""}${it.lateEntry?` <span title="Registrado después de la fecha de la tarjeta" style="font-size:10px;color:#92400e;background:#fef3c7;padding:1px 5px;border-radius:4px">🕘 tardío</span>`:""}</div>
   </div>`;
 }
 
@@ -983,7 +1017,7 @@ async function saveBoardItem(id,userId,date){
   const existing=id?data.boardItems.find(x=>x.id===id):null;
   try{
     if(id)await fb.fs.collection("board_items").doc(id).update({text,projectId,tag,pct,link,updatedAt:new Date().toISOString()});
-    else await fb.fs.collection("board_items").add({userId,userName:u?.name||"",date,text,projectId,tag,pct,link,col:"todo",createdBy:state.profile.name,createdAt:new Date().toISOString()});
+    else await fb.fs.collection("board_items").add({userId,userName:u?.name||"",date,text,projectId,tag,pct,link,col:"todo",lateEntry:date!==todayISO(),createdBy:state.profile.name,createdAt:new Date().toISOString()});
     if(existing?.taskId)await syncTaskFromBoardItem(existing.taskId,pct,existing.subItemId||null,existing.id);
     addLog(`${id?"Editó":"Creó"} tarjeta de ${u?.name}: "${text.slice(0,40)}"`);
     closeModal();
@@ -1225,7 +1259,7 @@ function viewDesempeno(){
     // Tiempo de cierre: días entre creación (date) y completado (updatedAt), para items cerrados en la ventana
     let closureDaysSum=0,closureCount=0,parallelSum=0;
     doneItems.forEach(it=>{
-      if(!it.updatedAt)return;
+      if(!it.updatedAt||it.lateEntry)return; // un registro tardío no refleja el tiempo real de cierre
       const created=new Date(it.date+"T00:00:00");
       const closed=new Date(it.updatedAt);
       const days=Math.max(0,Math.round((closed-created)/86400000));
@@ -1618,7 +1652,7 @@ async function activarSubItemHoy(tid,subIdx){
   const t=data.tasks.find(x=>x.id===tid);if(!t)return;
   const p=pById(t.projectId)||{};
   const sub=(t.subItems||[])[subIdx];if(!sub)return;
-  const todayI=todayISO();
+  const todayI=boardDate();
   const subItemId=`${tid}_${subIdx}`;
   // Detección amplia: por subItemId O por taskId+mismo texto (tarjeta continuada)
   const already=data.boardItems.find(b=>
@@ -1633,7 +1667,7 @@ async function activarSubItemHoy(tid,subIdx){
       userId:state.user.uid,userName:state.profile.name,date:todayI,
       text:`${sub.name} — ${t.specialty}${p.code?` (${p.code})`:""}`,
       projectId:t.projectId||null,taskId:tid,subItemId,
-      tag:"plan",pct:sub.pctReal||0,link:"",col:"doing",
+      tag:"plan",pct:sub.pctReal||0,link:"",col:"doing",lateEntry:todayI!==todayISO(),
       createdBy:state.profile.name,createdAt:new Date().toISOString()
     });
     addLog(`Activó sub-inciso en pizarra: ${sub.name}`);
@@ -1656,7 +1690,7 @@ async function cargarSubItemsDePlantilla(tid){
 async function activarFrenteHoy(tid){
   const t=data.tasks.find(x=>x.id===tid);if(!t)return;
   const p=pById(t.projectId)||{};
-  const todayI=todayISO();
+  const todayI=boardDate();
   // Detección amplia: por taskId sin subItemId O continuedFrom con ese taskId
   const already=data.boardItems.find(b=>
     b.userId===state.user.uid&&b.date===todayI&&b.col!=="done"&&
@@ -1669,7 +1703,7 @@ async function activarFrenteHoy(tid){
       userId:state.user.uid,userName:state.profile.name,date:todayI,
       text:`${t.specialty}${p.code?` (${p.code})`:""}`,
       projectId:t.projectId||null,taskId:tid,tag:"plan",
-      pct:t.pctReal||0,link:t.link||"",col:"doing",
+      pct:t.pctReal||0,link:t.link||"",col:"doing",lateEntry:todayI!==todayISO(),
       createdBy:state.profile.name,createdAt:new Date().toISOString()
     });
     addLog(`Activó en pizarra: ${t.specialty} (${p.code||""})`);
@@ -2040,7 +2074,8 @@ function bindEvents(){
   document.getElementById("app").addEventListener("click",e=>{
     const b=e.target.closest("[data-act]");if(!b)return;
     const act=b.dataset.act,id=b.dataset.id;
-    if(act==="tab"){state.tab=id;render();}
+    if(act==="tab"){state.tab=id;state.pizarraDate=null;render();}
+    else if(act==="pzdate"){state.pizarraDate=(id===todayISO())?null:id;render();}
     else if(act==="logout")doLogout();
     else if(act==="refresh")render();
     else if(act==="authmode"){state.authMode=id;renderLogin();}
@@ -2065,4 +2100,3 @@ function bindEvents(){
 </script>
 </body>
 </html>
-
